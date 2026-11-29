@@ -1,0 +1,7 @@
+services:
+  konspekt-bot:
+    build: .
+    container_name: konspekt-docx-bot
+    restart: unless-stopped
+    env_file:
+      - .env

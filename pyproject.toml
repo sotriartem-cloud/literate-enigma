@@ -1,0 +1,9 @@
+[project]
+name = "konspekt-docx-bot"
+version = "1.0.0"
+description = "Telegram-бот для генерации конспектов Word (.docx) по стандарту ГОСТ (Times New Roman 14 пт)"
+requires-python = ">=3.10"
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+asyncio_default_fixture_loop_scope = "function"
