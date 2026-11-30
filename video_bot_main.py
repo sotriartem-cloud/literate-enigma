@@ -94,9 +94,10 @@ async def main() -> None:
     await bot.set_my_commands(
         [
             BotCommand(command="start", description="Главное меню Видео-Студии"),
+            BotCommand(command="ask", description="Спросить разбор темы со знаниями Claude"),
             BotCommand(command="style", description="Выбор стиля и голоса диктора"),
             BotCommand(command="format", description="Формат 9:16 / 16:9 / 1:1 и FPS"),
-            BotCommand(command="key", description="Подключить API-ключ нейросети"),
+            BotCommand(command="key", description="Подключить API-ключ Claude / OpenRouter / Gemini"),
             BotCommand(command="clear", description="Очистить корзину автомонтажа"),
         ]
     )

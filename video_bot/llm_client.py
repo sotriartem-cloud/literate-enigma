@@ -7,35 +7,42 @@ from typing import Any
 
 import aiohttp
 
+from video_bot.claude_kit import CLAUDE_ARTIFACTS_SYSTEM_PROMPT, CLAUDE_KIT_JS
 from video_bot.config import STYLE_PRESETS
 from video_bot.templates import (
     GeneratedVideoSpec,
     SlideItem,
     build_offline_video_spec,
+    detect_visual_archetype,
 )
+
+FREE_CLOUD_ENDPOINT = "https://text.pollinations.ai/openai"
 
 
 def resolve_provider(api_key: str, custom_model: str = "") -> tuple[str, str, str]:
-    """Определяет (provider_type, endpoint_url, model) автоматически по префиксу ключа."""
+    """Определяет (provider_type, endpoint_url, model) по ключу, отдавая приоритет моделям Claude."""
     key = api_key.strip()
+    if not key:
+        return ("free_cloud", FREE_CLOUD_ENDPOINT, custom_model or "openai")
+
     custom_base = os.getenv("AI_BASE_URL", "").strip()
     if custom_base:
         url = custom_base.rstrip("/")
         if not url.endswith("/chat/completions"):
             url += "/chat/completions"
-        return ("openai", url, custom_model or "gpt-4o-mini")
+        return ("openai", url, custom_model or "claude-sonnet-4-20250514")
 
     if key.startswith("sk-ant-"):
         return (
             "anthropic",
             "https://api.anthropic.com/v1/messages",
-            custom_model or "claude-3-7-sonnet-latest",
+            custom_model or "claude-sonnet-4-20250514",
         )
     if key.startswith("sk-or-"):
         return (
             "openrouter",
             "https://openrouter.ai/api/v1/chat/completions",
-            custom_model or "google/gemini-2.5-flash",
+            custom_model or "anthropic/claude-sonnet-4",
         )
     if key.startswith("AIza"):
         return (
@@ -58,7 +65,7 @@ def resolve_provider(api_key: str, custom_model: str = "") -> tuple[str, str, st
     return (
         "openai",
         "https://api.openai.com/v1/chat/completions",
-        custom_model or "gpt-4o-mini",
+        custom_model or "gpt-4o",
     )
 
 
@@ -66,12 +73,16 @@ async def call_llm(
     system_prompt: str,
     user_prompt: str,
     *,
-    api_key: str,
+    api_key: str = "",
     model_override: str = "",
-    max_tokens: int = 4000,
+    max_tokens: int = 4200,
 ) -> str:
+    if not api_key.strip() and os.getenv("DISABLE_FREE_CLOUD_AI") == "1":
+        raise RuntimeError("Free cloud AI disabled in offline test mode")
+
     provider, url, model = resolve_provider(api_key, model_override)
-    timeout = aiohttp.ClientTimeout(total=75)
+    timeout_sec = 28 if provider == "free_cloud" else 75
+    timeout = aiohttp.ClientTimeout(total=timeout_sec)
 
     async with aiohttp.ClientSession(timeout=timeout) as session:
         if provider == "anthropic":
@@ -93,13 +104,12 @@ async def call_llm(
                 blocks = data.get("content", [])
                 return "".join(b.get("text", "") for b in blocks if b.get("type") == "text")
 
-        headers = {
-            "Authorization": f"Bearer {api_key}",
-            "Content-Type": "application/json",
-        }
+        headers = {"Content-Type": "application/json"}
+        if api_key.strip():
+            headers["Authorization"] = f"Bearer {api_key.strip()}"
         if provider == "openrouter":
             headers["HTTP-Referer"] = "https://github.com/sotriartem-cloud/literate-enigma"
-            headers["X-Title"] = "AI Video Studio Bot"
+            headers["X-Title"] = "Claude AI Video Studio Bot"
 
         payload = {
             "model": model,
@@ -107,30 +117,39 @@ async def call_llm(
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": user_prompt},
             ],
-            "temperature": 0.55,
+            "temperature": 0.5,
             "max_tokens": max_tokens,
         }
         async with session.post(url, headers=headers, json=payload) as resp:
-            data = await resp.json()
             if resp.status >= 400 and provider == "openrouter" and not model_override:
-                # Автоматический откат на бесплатную модель OpenRouter, если нет баланса
-                payload["model"] = "deepseek/deepseek-chat-v3-0324:free"
-                async with session.post(url, headers=headers, json=payload) as resp2:
-                    data = await resp2.json()
-                    if resp2.status >= 400:
-                        raise RuntimeError(f"OpenRouter error {resp2.status}: {data}")
-            elif resp.status >= 400:
-                raise RuntimeError(f"LLM API error {resp.status}: {data}")
+                # Каскад моделей на OpenRouter: Claude -> Gemini Flash -> Бесплатный DeepSeek V3
+                for fallback_model in (
+                    "google/gemini-2.5-flash",
+                    "deepseek/deepseek-chat-v3-0324:free",
+                ):
+                    payload["model"] = fallback_model
+                    async with session.post(url, headers=headers, json=payload) as r_fb:
+                        if r_fb.status < 400:
+                            data = await r_fb.json()
+                            choices = data.get("choices") or []
+                            if choices:
+                                return str(choices[0].get("message", {}).get("content", ""))
+                raise RuntimeError(f"OpenRouter status {resp.status}")
 
+            if resp.status >= 400:
+                body = await resp.text()
+                raise RuntimeError(f"LLM status {resp.status}: {body[:300]}")
+
+            data = await resp.json(content_type=None)
             choices = data.get("choices") or []
             if not choices:
-                raise RuntimeError("Empty choices from LLM")
+                raise RuntimeError("Empty LLM response")
             return str(choices[0].get("message", {}).get("content", ""))
 
 
 def _extract_json_object(raw: str) -> dict[str, Any]:
     cleaned = raw.strip()
-    fence = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", cleaned, re.DOTALL)
+    fence = re.search(r"```(?:json)?\s*(\{.*\})\s*```", cleaned, re.DOTALL)
     if fence:
         cleaned = fence.group(1)
     else:
@@ -139,6 +158,17 @@ def _extract_json_object(raw: str) -> dict[str, Any]:
         if start != -1 and end > start:
             cleaned = cleaned[start : end + 1]
     return json.loads(cleaned)
+
+
+def _inject_claude_kit_into_html(html_code: str) -> str:
+    if "window.ClaudeKit =" in html_code:
+        return html_code
+    script_tag = f"<script>{CLAUDE_KIT_JS}</script>"
+    if "</head>" in html_code:
+        return html_code.replace("</head>", f"{script_tag}\n</head>", 1)
+    if "<body" in html_code:
+        return script_tag + "\n" + html_code
+    return html_code
 
 
 async def generate_code_video_spec(
@@ -150,38 +180,30 @@ async def generate_code_video_spec(
     duration_sec: int,
     api_key: str = "",
     model_override: str = "",
+    previous_spec: GeneratedVideoSpec | None = None,
 ) -> GeneratedVideoSpec:
-    """Генерирует уникальный код HTML5-анимации и дикторский текст через ИИ (с безотказным резервом)."""
-    if not api_key.strip():
-        spec = build_offline_video_spec(prompt, style_key=style_key, target_duration=duration_sec)
-        return spec
-
+    """Создаёт экспертный сценарий и код анимации с системой знаний Claude Artifacts."""
     st = STYLE_PRESETS.get(style_key, STYLE_PRESETS["claude_dark"])
     system_prompt = (
-        "Ты — ведущий креативный кодер моушн-дизайна (уровня Claude Artifacts и 3Blue1Brown). "
-        "Твоя задача — по промпту пользователя написать самодостаточный HTML5 Canvas + JS код видео-анимации "
-        "и живой дикторский текст озвучки.\n"
-        "Верни СТРОГО валидный JSON без пояснений со следующими полями:\n"
-        "{\n"
-        '  "title": "Короткий цепляющий заголовок",\n'
-        '  "subtitle": "Подзаголовок / рубрика",\n'
-        '  "narration": "Естественный текст для озвучки диктором на русском языке (без эмодзи и спецсимволов, ровно под хронометраж)",\n'
-        '  "slides": [{"badge": "ШАГ 1", "heading": "...", "body": "...", "metric_label": "...", "metric_value": 85}],\n'
-        '  "html_code": "<!DOCTYPE html><html>...полный HTML5 код..."\n'
-        "}\n\n"
-        "ТРЕБОВАНИЯ К html_code:\n"
-        f"1. Разрешение холста: {width}x{height} px. Палитра стиля '{st['label']}': фон {st['bg1']} -> {st['bg2']}, "
-        f"акцент1 {st['accent']}, акцент2 {st['accent2']}, текст {st['text']}.\n"
-        "2. ОБЯЗАТЕЛЬНО объяви глобальную функцию `window.renderFrame = function(t, totalDuration) { ... }`, "
-        "которая полностью и детерминированно рисует кадр для момента времени `t` (в секундах от 0 до `totalDuration`).\n"
-        "3. Не используй внешние картинки и внешние CDN-скрипты (всё рисуй через Canvas 2D / SVG / CSS, чтобы код работал 100% автономно без задержек загрузки).\n"
-        "4. Рисуй наглядную визуализацию именно под тему запроса (графики, геометрию, формулы, схемы, векторы, частицы, плавные easeOut-переходы карточек). "
-        "Оставляй нижние 16% экрана свободными от мелкого текста под субтитры.\n"
-        "5. В конце скрипта добавь автозапуск через `if (!window.__HEADLESS_CAPTURE__) requestAnimationFrame(...)`, чтобы HTML красиво играл и в обычном браузере."
+        f"{CLAUDE_ARTIFACTS_SYSTEM_PROMPT}\n"
+        f"ПАРАМЕТРЫ СЦЕНЫ:\n"
+        f"• Размер холста: {width}×{height} px.\n"
+        f"• Стиль '{st['label']}': фон {st['bg1']} -> {st['bg2']}, "
+        f"акцент1 {st['accent']}, акцент2 {st['accent2']}, основной текст {st['text']}, второстепенный {st['muted']}.\n"
     )
+
+    context_block = ""
+    if previous_spec and _is_followup_edit(prompt):
+        context_block = (
+            f"\nКОНТЕКСТ ПРЕДЫДУЩЕГО РОЛИКА (пользователь просит доработать/изменить его):\n"
+            f"Предыдущий заголовок: {previous_spec.title}\n"
+            f"Предыдущая озвучка: {previous_spec.narration}\n"
+        )
+
     user_msg = (
-        f"Запрос пользователя: {prompt}\n"
-        f"Целевая длительность ролика: около {duration_sec} секунд (~{max(20, duration_sec * 2)} слов дикторского текста)."
+        f"Тема / запрос пользователя: {prompt}"
+        f"{context_block}\n"
+        f"Целевая длительность: ~{duration_sec} секунд (около {max(22, duration_sec * 2)} слов живой речи диктора с конкретными фактами)."
     )
 
     try:
@@ -193,7 +215,7 @@ async def generate_code_video_spec(
             max_tokens=4500,
         )
         data = _extract_json_object(raw)
-        html_code = str(data.get("html_code", "")).strip()
+        html_code = _inject_claude_kit_into_html(str(data.get("html_code", "")).strip())
         if "renderFrame" not in html_code or "<html" not in html_code.lower():
             raise ValueError("LLM HTML missing renderFrame")
 
@@ -210,13 +232,14 @@ async def generate_code_video_spec(
             if isinstance(s, dict)
         ]
         if not slides:
-            fallback = build_offline_video_spec(prompt, style_key, duration_sec)
-            slides = fallback.slides
+            slides = build_offline_video_spec(prompt, style_key, duration_sec).slides
 
+        v_mode = str(data.get("visual_mode") or detect_visual_archetype(prompt))
         return GeneratedVideoSpec(
-            title=str(data.get("title") or "AI Визуализация"),
+            title=str(data.get("title") or "Разбор темы"),
             subtitle=str(data.get("subtitle") or st["label"]),
             narration=str(data.get("narration") or prompt),
+            visual_mode=v_mode,
             slides=slides,
             html_code=html_code,
             used_ai=True,
@@ -225,31 +248,77 @@ async def generate_code_video_spec(
         return build_offline_video_spec(prompt, style_key=style_key, target_duration=duration_sec)
 
 
+def _is_followup_edit(prompt: str) -> bool:
+    p = prompt.lower().strip()
+    triggers = (
+        "добавь",
+        "измени",
+        "поменяй",
+        "переделай",
+        "убери",
+        "сделай подробнее",
+        "а теперь",
+        "ещё добавь",
+        "еще добавь",
+        "в этом видео",
+    )
+    return any(p.startswith(t) or f" {t} " in f" {p} " for t in triggers)
+
+
+async def ask_claude_expert(
+    question: str,
+    *,
+    api_key: str = "",
+    model_override: str = "",
+) -> str:
+    """Отвечает на любой вопрос в глубоком, ясном и структурированном стиле Claude."""
+    sys_prompt = (
+        "Ты — интеллектуальный ассистент с глубокими энциклопедическими, научными и инженерными знаниями уровня Claude. "
+        "Отвечай на русском языке максимально понятно, точно, глубоко и структурированно: "
+        "с конкретными фактами, примерами, формулами или шагами, без воды."
+    )
+    try:
+        ans = await call_llm(
+            sys_prompt,
+            question,
+            api_key=api_key,
+            model_override=model_override,
+            max_tokens=2200,
+        )
+        if ans.strip():
+            return ans.strip()
+    except Exception:
+        pass
+
+    spec = build_offline_video_spec(question, style_key="claude_dark")
+    bullets = "\n".join(f"• {s.heading}: {s.body}" for s in spec.slides)
+    return f"{spec.title}\n\n{bullets}"
+
+
 async def repair_html_code(
     broken_html: str,
     js_error: str,
     *,
-    api_key: str,
+    api_key: str = "",
     model_override: str = "",
 ) -> str | None:
-    """Self-healing: если в сгенерированном JS возникла ошибка при рендере, просит ИИ починить код."""
-    if not api_key.strip():
-        return None
     sys_msg = (
         "Исправь ошибку JavaScript в HTML5 Canvas анимации. "
+        "Объект window.ClaudeKit уже глобально доступен. "
         "Сохрани глобальную функцию `window.renderFrame = function(t, totalDuration)`. "
         "Верни ТОЛЬКО полный исправленный HTML-документ начиная с <!DOCTYPE html> без пояснений."
     )
-    usr_msg = f"Ошибка при вызове renderFrame:\n{js_error}\n\nИсходный HTML:\n{broken_html}"
+    usr_msg = f"Ошибка JS:\n{js_error}\n\nКод:\n{broken_html}"
     try:
         fixed = await call_llm(
             sys_msg,
             usr_msg,
             api_key=api_key,
             model_override=model_override,
-            max_tokens=4500,
+            max_tokens=4200,
         )
         m = re.search(r"(<!DOCTYPE html>.*</html>)", fixed, re.DOTALL | re.IGNORECASE)
-        return m.group(1) if m else (fixed if "<html" in fixed.lower() else None)
+        res = m.group(1) if m else (fixed if "<html" in fixed.lower() else None)
+        return _inject_claude_kit_into_html(res) if res else None
     except Exception:
         return None

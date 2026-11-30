@@ -21,9 +21,32 @@ from PIL import Image
 
 from video_bot.config import VideoSettingsStore, VideoUserSettings
 from video_bot.handlers import create_video_router
+from video_bot.llm_client import resolve_provider
 from video_bot.montage import execute_auto_montage, parse_montage_prompt_rules
 from video_bot.renderer import create_code_video
+from video_bot.templates import build_offline_video_spec, detect_visual_archetype
 from video_bot.tts import probe_media_duration
+
+
+@pytest.fixture(autouse=True)
+def _offline_test_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DISABLE_FREE_CLOUD_AI", "1")
+
+
+def test_claude_knowledge_archetypes_and_routing() -> None:
+    assert detect_visual_archetype("Объясни теорему Пифагора") == "math"
+    assert detect_visual_archetype("Как устроена нейросеть и механизм внимания Claude") == "ai_net"
+    assert detect_visual_archetype("Напиши алгоритм сортировки на Python") == "code"
+    assert detect_visual_archetype("График роста биткоина и инвестиций") == "chart"
+    assert detect_visual_archetype("Гравитация и орбиты планет солнечной системы") == "orbit"
+
+    spec = build_offline_video_spec("Как работает нейросеть", style_key="claude_dark")
+    assert "window.ClaudeKit" in spec.html_code
+    assert "drawNeuralNet" in spec.html_code
+
+    prov, _, model = resolve_provider("sk-or-v1-test123456")
+    assert prov == "openrouter"
+    assert "claude" in model
 
 
 def test_parse_montage_prompt_rules() -> None:

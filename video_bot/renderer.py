@@ -12,6 +12,7 @@ from typing import Callable
 
 from PIL import Image, ImageDraw, ImageFont
 
+from video_bot.claude_kit import CLAUDE_KIT_JS
 from video_bot.config import STYLE_PRESETS, VideoUserSettings
 from video_bot.llm_client import generate_code_video_spec, repair_html_code
 from video_bot.templates import GeneratedVideoSpec, build_procedural_html
@@ -33,6 +34,7 @@ class RenderedVideoResult:
     duration_sec: float
     used_ai: bool
     renderer_used: str  # "browser" | "pillow"
+    spec: GeneratedVideoSpec | None = None
 
 
 def _hex_to_rgb(hex_color: str) -> tuple[int, int, int]:
@@ -74,6 +76,7 @@ async def create_code_video(
     *,
     api_key: str = "",
     model_override: str = "",
+    previous_spec: GeneratedVideoSpec | None = None,
     on_progress: Callable[[str], object] | None = None,
 ) -> RenderedVideoResult:
     """Полный цикл создания код-видео по промпту: ИИ-код -> Озвучка -> Рендер 30/60 FPS -> MP4."""
@@ -81,7 +84,7 @@ async def create_code_video(
     width, height = settings.resolution()
 
     if on_progress:
-        res = on_progress("🧠 Пишу код анимации и сценарий ролика...")
+        res = on_progress("🧠 Анализирую тему по базе знаний Claude и пишу код анимации...")
         if asyncio.iscoroutine(res):
             await res
 
@@ -93,6 +96,7 @@ async def create_code_video(
         duration_sec=settings.duration_sec,
         api_key=api_key,
         model_override=model_override,
+        previous_spec=previous_spec,
     )
 
     if on_progress:
@@ -167,6 +171,7 @@ async def create_code_video(
         duration_sec=duration,
         used_ai=spec.used_ai,
         renderer_used=rendered_by,
+        spec=spec,
     )
 
 
@@ -289,6 +294,7 @@ async def _try_render_via_playwright(
     )
 
     init_shim = f"""
+    {CLAUDE_KIT_JS}
     window.__HEADLESS_CAPTURE__ = true;
     window.__SUBTITLE_CUES__ = {cues_json};
     window.__rafCallbacks = [];

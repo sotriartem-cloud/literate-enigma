@@ -30,9 +30,10 @@ from video_bot.config import (
     VideoSettingsStore,
     VideoUserSettings,
 )
-from video_bot.llm_client import resolve_provider
+from video_bot.llm_client import ask_claude_expert, resolve_provider
 from video_bot.montage import execute_auto_montage
 from video_bot.renderer import create_code_video
+from video_bot.templates import GeneratedVideoSpec
 
 logger = logging.getLogger(__name__)
 
@@ -41,6 +42,7 @@ MAX_TG_DOWNLOAD_BYTES = 20 * 1024 * 1024  # Лимит Telegram Bot API на с�
 BTN_STYLE_VOICE = "🎬 Стиль и Озвучка"
 BTN_FORMAT = "📐 Формат и Качество"
 BTN_BASKET = "✂️ Корзина монтажа"
+BTN_ASK_CLAUDE = "🧠 Спросить как Claude"
 BTN_API_HELP = "🔑 ИИ-ключ / Помощь"
 
 
@@ -64,7 +66,10 @@ def main_reply_keyboard() -> ReplyKeyboardMarkup:
                 KeyboardButton(text=BTN_FORMAT),
             ],
             [
+                KeyboardButton(text=BTN_ASK_CLAUDE),
                 KeyboardButton(text=BTN_BASKET),
+            ],
+            [
                 KeyboardButton(text=BTN_API_HELP),
             ],
         ],
@@ -81,9 +86,12 @@ def create_video_router(
 
     baskets: dict[int, MontageBasket] = {}
     busy_chats: set[int] = set()
-    # Кэш последних HTML-кодов и промптов для кнопок «Скачать HTML» и «Переделать»
+    ask_mode_chats: set[int] = set()
+    # Кэш последних HTML-кодов, контекста сцен и ответов эксперта
     html_artifacts: OrderedDict[str, tuple[str, str]] = OrderedDict()
+    ask_answers: OrderedDict[str, str] = OrderedDict()
     last_prompts: dict[int, str] = {}
+    last_specs: dict[int, GeneratedVideoSpec] = {}
 
     def _remember_artifact(title: str, html_code: str) -> str:
         aid = uuid.uuid4().hex[:10]
@@ -133,8 +141,11 @@ def create_video_router(
                 output_dir=work_dir,
                 api_key=api_key,
                 model_override=model,
+                previous_spec=last_specs.get(chat_id),
                 on_progress=_progress,
             )
+            if result.spec:
+                last_specs[chat_id] = result.spec
 
             await _progress("📤 Отправляю готовый .mp4 файл в Telegram...")
             try:
@@ -568,7 +579,64 @@ def create_video_router(
         chosen_prompt = preset_prompts.get(action, "Красиво склей с плавными переходами")
         asyncio.create_task(_run_montage_job(chat_id, chosen_prompt))
 
-    # Любой обычный текст: если в корзине лежат видео — монтируем их по промпту, иначе создаём код-видео!
+    async def _run_claude_ask(message: Message, question: str) -> None:
+        chat_id = message.chat.id
+        wait_msg = await message.answer("🧠 Думаю и собираю точный разбор в стиле Claude...")
+        ans = await ask_claude_expert(
+            question,
+            api_key=store.get_api_key(chat_id),
+            model_override=store.get_model(chat_id),
+        )
+        qid = uuid.uuid4().hex[:10]
+        ask_answers[qid] = f"{question}\n{ans}"
+        while len(ask_answers) > 50:
+            ask_answers.popitem(last=False)
+
+        kb = InlineKeyboardMarkup(
+            inline_keyboard=[
+                [
+                    InlineKeyboardButton(
+                        text="🎬 Сделать видео (.mp4) по этому разбору",
+                        callback_data=f"ask_vid:{qid}",
+                    )
+                ]
+            ]
+        )
+        trimmed = ans if len(ans) <= 3900 else ans[:3900] + "…"
+        await wait_msg.edit_text(trimmed, reply_markup=kb)
+
+    @router.message(F.text == BTN_ASK_CLAUDE)
+    async def menu_ask_claude(message: Message) -> None:
+        ask_mode_chats.add(message.chat.id)
+        await message.answer(
+            "🧠 <b>Режим знаний Claude включён на следующий вопрос!</b>\n\n"
+            "Напишите любой вопрос, тему, задачу или код — я дам глубокий структурированный разбор, "
+            "а одной кнопкой под ответом вы сможете сразу превратить его в озвученное <code>.mp4</code> видео!",
+            parse_mode="HTML",
+        )
+
+    @router.message(Command("ask"))
+    async def cmd_ask(message: Message) -> None:
+        parts = (message.text or "").split(maxsplit=1)
+        if len(parts) < 2 or not parts[1].strip():
+            await menu_ask_claude(message)
+            return
+        await _run_claude_ask(message, parts[1].strip())
+
+    @router.callback_query(F.data.startswith("ask_vid:"))
+    async def cb_ask_to_video(callback: CallbackQuery) -> None:
+        if not callback.message or not callback.data:
+            await callback.answer()
+            return
+        qid = callback.data.split(":", 1)[1]
+        topic_text = ask_answers.get(qid)
+        await callback.answer()
+        if not topic_text:
+            await callback.message.answer("Напишите тему в чат, и я сразу соберу видео!")
+            return
+        asyncio.create_task(_run_code_video_job(callback.message.chat.id, topic_text))
+
+    # Любой обычный текст: вопрос эксперту, автомонтаж корзины или создание код-видео!
     @router.message(F.text & ~F.text.startswith("/"))
     async def handle_prompt_text(message: Message) -> None:
         prompt = (message.text or "").strip()
@@ -576,6 +644,11 @@ def create_video_router(
             return
 
         chat_id = message.chat.id
+        if chat_id in ask_mode_chats:
+            ask_mode_chats.discard(chat_id)
+            await _run_claude_ask(message, prompt)
+            return
+
         basket = baskets.get(chat_id)
         if basket and basket.files:
             asyncio.create_task(_run_montage_job(chat_id, prompt))
