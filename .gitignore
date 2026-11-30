@@ -12,8 +12,13 @@ env/
 # Environment variables & secrets
 .env
 .env.local
+.env_video
 
 # Generated artifacts & local data
 *.docx
+*.mp4
+*.mp3
+*.wav
 user_settings.json
+video_user_settings.json
 *.log
