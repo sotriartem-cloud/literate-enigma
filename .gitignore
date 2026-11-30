@@ -1,3 +1,7 @@
 __pycache__/
 *.pyc
 .venv/
+build/
+*.spec
+autoclicker.log
+config.json

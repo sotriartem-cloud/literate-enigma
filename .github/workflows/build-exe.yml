@@ -1,0 +1,53 @@
+name: Build Windows EXE
+
+on:
+  push:
+    branches: ['arena/**', 'main']
+    paths:
+      - 'autoclicker_gui.py'
+      - 'requirements.txt'
+      - '.github/workflows/build-exe.yml'
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller
+
+      - name: Build exe
+        run: >
+          pyinstaller --onefile --windowed --noconfirm --clean
+          --name MinecraftAutoclicker
+          --collect-submodules pynput
+          --collect-submodules pygetwindow
+          autoclicker_gui.py
+
+      - name: Smoke test exe
+        shell: pwsh
+        run: |
+          & "dist\MinecraftAutoclicker.exe" --selftest
+          $code = $LASTEXITCODE
+          if (Test-Path "dist\autoclicker.log") { Get-Content "dist\autoclicker.log" }
+          if ($code -ne 0) { throw "selftest failed with code $code" }
+          Get-Item "dist\MinecraftAutoclicker.exe" | Format-List Name, Length
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: MinecraftAutoclicker-exe
+          path: dist/MinecraftAutoclicker.exe
+          if-no-files-found: error
