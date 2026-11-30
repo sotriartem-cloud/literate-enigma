@@ -39,10 +39,15 @@ jobs:
       - name: Smoke test exe
         shell: pwsh
         run: |
-          & "dist\MinecraftAutoclicker.exe" --selftest
-          $code = $LASTEXITCODE
-          if (Test-Path "dist\autoclicker.log") { Get-Content "dist\autoclicker.log" }
-          if ($code -ne 0) { throw "selftest failed with code $code" }
+          # 1) тест логики тем же интерпретатором
+          python autoclicker_gui.py --selftest
+          if ($LASTEXITCODE -ne 0) { throw "python selftest failed" }
+
+          # 2) тест собранного exe (Start-Process ждёт GUI-приложение)
+          $p = Start-Process -FilePath "dist\MinecraftAutoclicker.exe" -ArgumentList "--selftest" -Wait -PassThru
+          if (Test-Path "dist\autoclicker.log") { Write-Host "--- autoclicker.log ---"; Get-Content "dist\autoclicker.log"; Write-Host "-----------------------" }
+          if ($p.ExitCode -ne 0) { throw "exe selftest failed with code $($p.ExitCode)" }
+
           Get-Item "dist\MinecraftAutoclicker.exe" | Format-List Name, Length
 
       - name: Upload artifact
