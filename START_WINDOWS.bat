@@ -1,64 +1,88 @@
 @echo off
-chcp 65001 >nul
-set PYTHONUTF8=1
-title Конспект-бот Telegram (Word .docx)
 cd /d "%~dp0"
 
-set "PY_EXE="
-set "PY_ARGS="
+if not exist "start_bot.py" goto NOT_UNZIPPED
 
 py -3 -c "import sys" >nul 2>&1
-if %errorlevel%==0 (
-    set "PY_EXE=py"
-    set "PY_ARGS=-3"
-)
+if %errorlevel%==0 goto RUN_PY3
 
-if not defined PY_EXE (
-    python -c "import sys" >nul 2>&1
-    if %errorlevel%==0 set "PY_EXE=python"
-)
+py -c "import sys" >nul 2>&1
+if %errorlevel%==0 goto RUN_PY
 
-if not defined PY_EXE (
-    for /d %%D in ("%LOCALAPPDATA%\Programs\Python\Python3*") do (
-        if exist "%%~fD\python.exe" set "PY_EXE=%%~fD\python.exe"
-    )
-)
+python -c "import sys" >nul 2>&1
+if %errorlevel%==0 goto RUN_PYTHON
 
-if not defined PY_EXE (
-    for /d %%D in ("%LOCALAPPDATA%\Python\pythoncore-3*") do (
-        if exist "%%~fD\python.exe" set "PY_EXE=%%~fD\python.exe"
-    )
-)
+if exist "%LOCALAPPDATA%\Python\bin\python.exe" goto RUN_PYMGR_BIN
+if exist "%LOCALAPPDATA%\Python\pythoncore-3.15-64\python.exe" goto RUN_PYMGR_315
+if exist "%LOCALAPPDATA%\Programs\Python\Python315\python.exe" goto RUN_LOCAL_315
+if exist "%ProgramFiles%\Python315\python.exe" goto RUN_PROG_315
+if exist "%LOCALAPPDATA%\Programs\Python\Python314\python.exe" goto RUN_LOCAL_314
+if exist "%LOCALAPPDATA%\Programs\Python\Python313\python.exe" goto RUN_LOCAL_313
+if exist "%LOCALAPPDATA%\Programs\Python\Python312\python.exe" goto RUN_LOCAL_312
 
-if not defined PY_EXE (
-    echo ============================================================
-    echo   На компьютере ещё не установлен Python!
-    echo ============================================================
-    echo 1. Установите Python с сайта https://www.python.org/downloads/
-    echo 2. Внизу первого окна установщика поставьте галочку "Add python.exe to PATH".
-    echo 3. После установки снова дважды нажмите на START_WINDOWS.bat.
-    echo.
-    pause
-    exit /b 1
-)
-
-if not exist ".venv\Scripts\python.exe" (
-    echo Подготовка рабочего окружения Python (выполняется 1 раз, подождите 20-30 секунд)...
-    "%PY_EXE%" %PY_ARGS% -m venv .venv
-)
-
-echo Установка библиотек для работы с Telegram и Word...
-".venv\Scripts\python.exe" -m pip install --prefer-binary --quiet -r requirements.txt
-if %errorlevel% neq 0 (
-    echo Повторная попытка установки с выводом подробностей...
-    ".venv\Scripts\python.exe" -m pip install --prefer-binary -r requirements.txt
-    if %errorlevel% neq 0 (
-        echo Ошибка при установке библиотек. Проверьте подключение к интернету.
-        pause
-        exit /b 1
-    )
-)
-
-".venv\Scripts\python.exe" bot.py
-echo.
+echo ============================================================
+echo ERROR: Python is not found on this PC!
+echo Please install Python from https://www.python.org/downloads/
+echo and check "Add python.exe to PATH" in the installer.
+echo ============================================================
 pause
+exit /b 1
+
+:NOT_UNZIPPED
+echo ============================================================
+echo ERROR: Please extract the ZIP archive first!
+echo Right-click the downloaded .zip file -^> "Extract All..."
+echo Then open the extracted folder and run START_WINDOWS.bat
+echo ============================================================
+pause
+exit /b 1
+
+:RUN_PY3
+py -3 -X utf8 start_bot.py
+pause
+exit /b 0
+
+:RUN_PY
+py -X utf8 start_bot.py
+pause
+exit /b 0
+
+:RUN_PYTHON
+python -X utf8 start_bot.py
+pause
+exit /b 0
+
+:RUN_PYMGR_BIN
+"%LOCALAPPDATA%\Python\bin\python.exe" -X utf8 start_bot.py
+pause
+exit /b 0
+
+:RUN_PYMGR_315
+"%LOCALAPPDATA%\Python\pythoncore-3.15-64\python.exe" -X utf8 start_bot.py
+pause
+exit /b 0
+
+:RUN_LOCAL_315
+"%LOCALAPPDATA%\Programs\Python\Python315\python.exe" -X utf8 start_bot.py
+pause
+exit /b 0
+
+:RUN_PROG_315
+"%ProgramFiles%\Python315\python.exe" -X utf8 start_bot.py
+pause
+exit /b 0
+
+:RUN_LOCAL_314
+"%LOCALAPPDATA%\Programs\Python\Python314\python.exe" -X utf8 start_bot.py
+pause
+exit /b 0
+
+:RUN_LOCAL_313
+"%LOCALAPPDATA%\Programs\Python\Python313\python.exe" -X utf8 start_bot.py
+pause
+exit /b 0
+
+:RUN_LOCAL_312
+"%LOCALAPPDATA%\Programs\Python\Python312\python.exe" -X utf8 start_bot.py
+pause
+exit /b 0
